@@ -1,0 +1,12 @@
+*.log
+.gradle/
+build/
+app/build/
+release/*.apk
+release/*.idsig
+release/app-release-aligned.apk
+design/*.png
+
+# 签名私钥绝不公开
+*.jks
+*.keystore
