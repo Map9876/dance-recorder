@@ -38,8 +38,17 @@ class RecordService : LifecycleService() {
     private var currentUri: android.net.Uri? = null
     private var currentFd: ParcelFileDescriptor? = null
     private var withAudio = true
-    private var pendingRestart = false
     private var boundPreview = false
+
+    /**
+     * 下一次 finalize 后要做什么。用一个明确的动作区分，避免用 session 状态机 + 布尔标志
+     * 在多段录制（切摄）时错乱。
+     * - NONE：被动结束（异常/系统停止），仍要复位 UI 但不切摄/不主动 stopSelf
+     * - SWITCH_CAMERA：切摄导致的分段结束 → rebind 到新摄 + 开新段，【不发 SAVED】
+     * - FINISH：用户点结束 → 发 SAVED + stopSelf
+     */
+    private enum class FinalizeAction { NONE, SWITCH_CAMERA, FINISH }
+    private var finalizeAction = FinalizeAction.NONE
 
     companion object {
         const val CHANNEL_ID = "dancecam_record"
@@ -97,23 +106,15 @@ class RecordService : LifecycleService() {
         return recorder.start(this, fd, audio) { event -> onSegmentFinalized(event) }
     }
 
-    /** 停止录制：状态机 STOPPING → 停引擎（finalize 回调里转 SAVED 并结束服务）。 */
+    /** 用户点结束录制：标记 FINISH 后停引擎，finalize 回调里发 SAVED + 结束服务。 */
     fun stopRecording() {
-        if (session.isRecording()) {
-            session.onStop()
-            recorder.stop()
-        }
+        if (!recorder.isRecording()) return
+        finalizeAction = FinalizeAction.FINISH
+        recorder.stop()
     }
 
-    /**
-     * 结束录制兜底：不依赖 session 状态，直接停引擎。
-     * recorder.stop() 内部 activeRecording?.stop() 本身幂等；
-     * 即使 session 状态异常导致 stopRecording() 跳过，也能确保录制真正停止并 finalize 存盘。
-     */
-    fun forceStop() {
-        runCatching { if (session.isRecording()) session.onStop() }
-        recorder.stop() // 无论状态如何都停引擎，确保 finalize 存盘
-    }
+    /** 结束录制兜底（浮窗动画用）：不依赖 session 状态，确保停引擎 + finalize 存盘。 */
+    fun forceStop() = stopRecording()
 
     /** 点击对焦：x/y 为预览内像素坐标，w/h 为预览尺寸。 */
     fun focusAt(x: Float, y: Float, w: Float, h: Float) {
@@ -121,32 +122,37 @@ class RecordService : LifecycleService() {
     }
 
     /**
-     * 切前后摄。录制中必须先停旧段、等 finalize 完成后再 rebind 切摄、最后开新段。
-     * 关键：不能在 stop() 后立即 unbindAll——那会干扰正在 finalize 的录制，
-     * 导致新段绑到错误的 use case（表现为"切摄后没录到"）。
+     * 切前后摄。录制中：标记 SWITCH_CAMERA → 停旧段 → finalize 回调里 rebind 到新摄 + 开新段。
+     * 关键：切摄的分段结束【绝不能发 SAVED 广播】——否则主页误以为录制结束，按钮错乱。
      */
     suspend fun switchFacing() {
-        if (!session.isRecording()) {
+        if (!recorder.isRecording()) {
             cameraController.switchFacing() // 没在录，直接切
             return
         }
-        // 录制中：置标志 + 只停录（不 rebind）。rebind 与开新段都放到 finalize 回调里做。
-        pendingRestart = true
-        recorder.stop() // → onSegmentFinalized → 里面 rebind + 开新段
+        finalizeAction = FinalizeAction.SWITCH_CAMERA
+        recorder.stop() // → onSegmentFinalized → rebind + 开新段（不发 SAVED）
     }
 
     private fun onSegmentFinalized(event: VideoRecordEvent.Finalize) {
-        val ok = event.error == VideoRecordEvent.Finalize.ERROR_NONE
         finalizeCurrentEntry()
-        sendBroadcast(Intent(ACTION_SAVED).putExtra(EXTRA_ERROR, event.error))
-
-        if (session.phase == RecordPhase.STOPPING) {
-            session.onSaved()
-            stopSelf()
-        } else if (pendingRestart) {
-            pendingRestart = false
-            cameraController.switchFacing() // 先 rebind 到新摄（此时旧段已 finalize 完毕）
-            startRecording(withAudio)       // 再在新摄上开新段
+        when (finalizeAction) {
+            FinalizeAction.SWITCH_CAMERA -> {
+                finalizeAction = FinalizeAction.NONE
+                // 切摄：rebind 到新摄 + 开新段。不发 SAVED（主页保持"结束录制"状态）。
+                cameraController.switchFacing()
+                startRecording(withAudio)
+            }
+            FinalizeAction.FINISH -> {
+                finalizeAction = FinalizeAction.NONE
+                // 真正结束：通知主页复位按钮 + 结束服务
+                sendBroadcast(Intent(ACTION_SAVED).putExtra(EXTRA_ERROR, event.error))
+                stopSelf()
+            }
+            FinalizeAction.NONE -> {
+                // 被动 finalize（异常/系统停止）：也复位 UI，但不切摄、不重复 stopSelf
+                sendBroadcast(Intent(ACTION_SAVED).putExtra(EXTRA_ERROR, event.error))
+            }
         }
     }
 

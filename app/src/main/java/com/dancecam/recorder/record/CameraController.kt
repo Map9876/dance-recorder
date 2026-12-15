@@ -1,8 +1,6 @@
 package com.dancecam.recorder.record
 
 import android.content.Context
-import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
 import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.core.Camera
@@ -50,43 +48,10 @@ class CameraController(
         applyAntibanding(previewBuilder)
         val preview = previewBuilder.build().also { it.setSurfaceProvider(view.surfaceProvider) }
 
-        val videoCapture = recorder.videoCapture(queryNoiseReductionMode())
+        val videoCapture = recorder.videoCapture()
 
         p.unbindAll()
         camera = p.bindToLifecycle(owner, facing, preview, videoCapture)
-    }
-
-    /**
-     * 从设备实际支持列表里查硬件降噪模式（参考 Hassle-Kam / O1O.java 的做法，不写死）。
-     * 优先 FAST（实时、不影响帧率），其次 HIGH_QUALITY。两者都没有则 null（用默认）。
-     * 注意：NOISE_REDUCTION_MODE 是帧内硬件降噪，只压颗粒噪点，
-     * 对"明暗抽搐"（AE 震荡）帮助有限——那主要靠系统 AE。
-     */
-    private fun queryNoiseReductionMode(): Int? {
-        return try {
-            val cm = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return null
-            val wantFacing = if (facing == CameraSelector.DEFAULT_FRONT_CAMERA) {
-                CameraCharacteristics.LENS_FACING_FRONT
-            } else {
-                CameraCharacteristics.LENS_FACING_BACK
-            }
-            for (id in cm.cameraIdList) {
-                val chars = cm.getCameraCharacteristics(id)
-                if (chars.get(CameraCharacteristics.LENS_FACING) != wantFacing) continue
-                val modes = chars.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES)
-                    ?: return null
-                return when {
-                    modes.contains(CaptureRequest.NOISE_REDUCTION_MODE_FAST) ->
-                        CaptureRequest.NOISE_REDUCTION_MODE_FAST
-                    modes.contains(CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY) ->
-                        CaptureRequest.NOISE_REDUCTION_MODE_HIGH_QUALITY
-                    else -> null
-                }
-            }
-            null
-        } catch (e: Exception) {
-            null
-        }
     }
 
     /** 仅加 50Hz 防工频频闪。不设帧率、不锁曝光——这两项会破坏自动曝光/导致快放。 */

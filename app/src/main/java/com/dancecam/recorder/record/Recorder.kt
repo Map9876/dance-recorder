@@ -35,25 +35,12 @@ class Recorder {
     private var activeRecording: Recording? = null
 
     /**
-     * 供 CameraController 绑定 VideoCapture use case。
-     * @param noiseReductionMode 从设备支持列表查出的硬件降噪模式（FAST/HIGH_QUALITY），null=不设。
-     *   这是调用手机 ISP 的帧内降噪（标准 Camera2 API），不锁曝光、不碰帧率。
+     * 供 CameraController 绑定 VideoCapture use case（纯默认）。
+     * 曾用 Camera2Interop 设 NOISE_REDUCTION_MODE，但 VideoCapture.Builder 会改变视频编码配置，
+     * 疑似导致视频"快放"回归；且硬件降噪对"明暗抽搐"帮助有限，故回退到纯默认。
      */
-    fun videoCapture(noiseReductionMode: Int? = null): VideoCapture<androidx.camera.video.Recorder> {
-        if (noiseReductionMode == null) return VideoCapture.withOutput(cameraXRecorder)
-        return try {
-            val builder = VideoCapture.Builder(cameraXRecorder)
-            val ext = androidx.camera.camera2.interop.Camera2Interop.Extender(builder)
-            ext.setCaptureRequestOption(
-                android.hardware.camera2.CaptureRequest.NOISE_REDUCTION_MODE,
-                noiseReductionMode,
-            )
-            builder.build()
-        } catch (e: Exception) {
-            // 机型不支持则退回默认
-            VideoCapture.withOutput(cameraXRecorder)
-        }
-    }
+    fun videoCapture(): VideoCapture<androidx.camera.video.Recorder> =
+        VideoCapture.withOutput(cameraXRecorder)
 
     /** 兼容旧调用名：与 videoCapture() 相同。 */
     fun buildVideoCaptureWithInterop(): VideoCapture<androidx.camera.video.Recorder> =

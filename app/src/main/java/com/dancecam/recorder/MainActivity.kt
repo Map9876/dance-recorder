@@ -75,8 +75,16 @@ class MainActivity : ComponentActivity() {
 
     private val finishReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            // 录制段完成：浮窗内部已播放穿梭动画并关闭；这里只复位 UI（幂等）
+            // 真正结束录制时才发 SAVED（切摄不再误发）。复位主页按钮。
+            // 注意：不在这里 hide 浮窗——浮窗里点结束时由 finishSequence 播完动画再 hide；
+            // 主页点结束时由 endRecording() 负责 hide。这里只管按钮状态，幂等。
             isRecordingUI = false
+            // 释放对旧 Service 的绑定，确保下次点「开始录制」能干净地重新 bind
+            if (bound) {
+                runCatching { unbindService(connection) }
+                bound = false
+            }
+            serviceRef = null
         }
     }
 
@@ -172,8 +180,15 @@ class MainActivity : ComponentActivity() {
         bound = true
     }
 
+    /**
+     * 主页「结束录制」按钮：停录 + 关浮窗 + 复位按钮。
+     * 浮窗内 finishSequence 结束时的 onFinished 也走这里（此时 forceStop/hide 已做，幂等）。
+     */
     private fun stopRecording() {
-        serviceRef?.stopRecording()
+        serviceRef?.forceStop()          // 停引擎 → finalize → 发 SAVED
+        overlay?.hide()                  // 关浮窗（主页结束时没有动画，直接关）
+        overlay = null
+        isRecordingUI = false
     }
 
     override fun onDestroy() {
