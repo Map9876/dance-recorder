@@ -8,6 +8,9 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -18,11 +21,15 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install platform/build-tools
-        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
+      - name: Install Android platform & build-tools
+        run: |
+          SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMGR" ]; then
+            SDKMGR=$(find "$ANDROID_HOME/cmdline-tools" -name sdkmanager | head -1)
+          fi
+          echo "sdkmanager=$SDKMGR"
+          yes | "$SDKMGR" --install "platforms;android-34" "build-tools;34.0.0" || true
+          ls "$ANDROID_HOME/build-tools/34.0.0/apksigner" && echo "build-tools ready"
 
       - name: Decode keystore from secret
         env:
@@ -53,7 +60,7 @@ jobs:
             --ks-pass "pass:$STOREPASS" --key-pass "pass:$KEYPASS" \
             --out "$F" "$A"
           "$BT/apksigner" verify "$F"
-          echo "APK_PATH=$F" >> $GITHUB_ENV
+          echo "签名验证通过: $F"
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
